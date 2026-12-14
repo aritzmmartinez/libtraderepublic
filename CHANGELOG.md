@@ -6,7 +6,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.3.0]
+## [0.3.0] - 2026-12-14
 
 Breaking changes are marked **Breaking** and each one is explained in
 [Migrating from 0.2](#migrating-from-02).
@@ -110,7 +110,7 @@ Breaking changes are marked **Breaking** and each one is explained in
 - Before: Node 20 or later.
 - Now: Node 22 or later.
 
-## [0.2.0]
+## [0.2.0] - 2026-09-09
 
 ### Added
 
@@ -122,7 +122,7 @@ Breaking changes are marked **Breaking** and each one is explained in
 - Fixture rows for each new type, including a negative dividend and an unclassified corporate action row.
 - SCHEMA.md updated: three types moved to verified, CORPORATE_ACTION noted as an observed category.
 
-## [0.1.0]
+## [0.1.0] - 2026-09-04
 
 ### Added
 

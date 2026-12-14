@@ -347,6 +347,14 @@ describe("malformed rows", () => {
     expect(parsed.issues).toMatchObject([{ code: "malformed-csv", line: 3 }]);
   });
 
+  it("puts the row's cells in raw", () => {
+    const long = [...cells(interest), '"extra"'];
+    const parsed = parseTransactionsCsv([header, long.join(",")].join("\n"));
+    expect(parsed.issues).toMatchObject([
+      { code: "malformed-csv", raw: { transaction_id: interest.transaction_id } },
+    ]);
+  });
+
   it("reports a short row even when the shift leaves id, type and amount empty", () => {
     const short = cells(interest);
     short.splice(1, 1); // date gone: id, type and amount all land on empty cells

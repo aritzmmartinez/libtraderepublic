@@ -59,7 +59,7 @@ export function parseTransactionsCsv(
       code: "malformed-csv",
       line: (error.row ?? 0) + 2,
       message: error.message,
-      raw: null,
+      raw: error.row === undefined ? null : (parsed.data[error.row] ?? null),
     });
   }
 

@@ -182,6 +182,10 @@ ISO 8601 with a `Z` or `±hh:mm` offset. That is deliberate — a bad amount mus
 rows. `classify` called directly is the strict layer, and will throw; the parser
 is the tolerant one.
 
+Every issue's `line` counts the header as line 1 and each data row after it,
+not physical lines: empty lines are skipped and not counted, and a quoted cell
+that spans several lines is still one line.
+
 | `Issue.code`     | Means |
 |------------------|-------|
 | `unknown-type`   | A `category\|type` pair this version does not classify. The movement is in `movements` as `unknown`. |
@@ -263,7 +267,7 @@ One movement per CSV row, discriminated on `kind`:
 - `direct-debit` — SEPA direct debit; always money out, so no `direction`. Creditor is only in `description`
 - `interest` — interest on the account balance only; a bond coupon is `coupon`
 - `saveback` — Trade Republic's card-spending rebate, with `isin` (`null` when the row has none) and withholding in `tax`
-- `top-up` — money loaded into the account by card; `amount` and `fee` exactly as the file writes them
+- `top-up` — money loaded into the account by card; `amount` and `fee` exactly as the file writes them. `amount` is what was charged to the card; what reaches the account is `amount` + `fee` (`amount` 50.50 with `fee` -0.50 credits 50.00)
 - `coupon` — a bond coupon, with `isin`, `name`, `assetClass`; withholding in `tax` when there is any
 - `corporate-action` — securities in or out by ISIN, with `action` (Trade Republic's subtype, e.g. `FINAL_MATURITY`), signed `shares`, and `amount` usually `null`
 - `corporate-action-cash` — the money that goes with a corporate action, with `isin` and the same `action`

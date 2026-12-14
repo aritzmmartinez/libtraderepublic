@@ -98,7 +98,7 @@ never inferred from `type` or from the description. Where the sign is not fixed:
 | `CASH\|TRANSFER_INSTANT_INBOUND\|`, `CASH\|TRANSFER_INSTANT_OUTBOUND\|` | Verified | `transfer`, `instant: true` |
 | `CASH\|TRANSFER_INBOUND\|` | Verified | `transfer`, `instant: false` |
 | `CASH\|TRANSFER_DIRECT_DEBIT_INBOUND\|` | Verified | `direct-debit` |
-| `CASH\|CUSTOMER_INPAYMENT\|` | Verified | `top-up` |
+| `CASH\|CUSTOMER_INPAYMENT\|` | Verified | `top-up`; `amount` is what was charged to the card, and what reaches the account is `amount` + `fee` (`amount` 50.50 with `fee` -0.50 credits 50.00) |
 | `CASH\|INTEREST_PAYMENT\|` | Verified | `interest` |
 | `CASH\|INTEREST_PAYMENT\|BOND` | Verified | `coupon` |
 | `CASH\|INTEREST_PAYMENT\|BOND` with withholding | Unverified | `coupon`, withholding in `tax` |
