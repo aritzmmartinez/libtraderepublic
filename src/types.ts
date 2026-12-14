@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { Decimal, Money } from "./money.js";
+import type { InvalidRowReason } from "./money.js";
 import { rawRowSchema } from "./schema.js";
 
 const money = () =>
@@ -22,22 +23,27 @@ const movementBase = z.object({
   raw: rawRowSchema,
 });
 
-export const buyMovementSchema = movementBase.extend({
-  kind: z.literal("buy"),
+const instrument = {
   isin: z.string(),
   name: z.string(),
   assetClass: z.string(),
+};
+
+const trade = {
+  ...instrument,
   shares: dec(),
   price: money(),
+  accruedInterest: money().nullable(),
+};
+
+export const buyMovementSchema = movementBase.extend({
+  kind: z.literal("buy"),
+  ...trade,
 });
 
 export const sellMovementSchema = movementBase.extend({
   kind: z.literal("sell"),
-  isin: z.string(),
-  name: z.string(),
-  assetClass: z.string(),
-  shares: dec(),
-  price: money(),
+  ...trade,
 });
 
 export const dividendMovementSchema = movementBase.extend({
@@ -78,6 +84,44 @@ export const interestMovementSchema = movementBase.extend({
 
 export const savebackMovementSchema = movementBase.extend({
   kind: z.literal("saveback"),
+  isin: z.string().nullable(),
+});
+
+export const couponMovementSchema = movementBase.extend({
+  kind: z.literal("coupon"),
+  ...instrument,
+});
+
+export const topUpMovementSchema = movementBase.extend({
+  kind: z.literal("top-up"),
+});
+
+export const corporateActionMovementSchema = movementBase.extend({
+  kind: z.literal("corporate-action"),
+  ...instrument,
+  action: z.string(),
+  shares: dec(),
+  amount: money().nullable(),
+});
+
+export const corporateActionCashMovementSchema = movementBase.extend({
+  kind: z.literal("corporate-action-cash"),
+  ...instrument,
+  action: z.string(),
+});
+
+export const privateMarketPaymentMovementSchema = movementBase.extend({
+  kind: z.literal("private-market-payment"),
+  ...instrument,
+});
+
+export const privateMarketTradeMovementSchema = movementBase.extend({
+  kind: z.literal("private-market-trade"),
+  ...instrument,
+  side: z.enum(["buy", "sell"]),
+  shares: dec(),
+  price: money(),
+  amount: money().nullable(),
 });
 
 export const unknownMovementSchema = movementBase.extend({
@@ -96,6 +140,12 @@ export const movementSchema = z.discriminatedUnion("kind", [
   transferMovementSchema,
   interestMovementSchema,
   savebackMovementSchema,
+  couponMovementSchema,
+  topUpMovementSchema,
+  corporateActionMovementSchema,
+  corporateActionCashMovementSchema,
+  privateMarketPaymentMovementSchema,
+  privateMarketTradeMovementSchema,
   unknownMovementSchema,
 ]);
 
@@ -107,13 +157,40 @@ export type CardMovement = z.infer<typeof cardMovementSchema>;
 export type TransferMovement = z.infer<typeof transferMovementSchema>;
 export type InterestMovement = z.infer<typeof interestMovementSchema>;
 export type SavebackMovement = z.infer<typeof savebackMovementSchema>;
+export type CouponMovement = z.infer<typeof couponMovementSchema>;
+export type TopUpMovement = z.infer<typeof topUpMovementSchema>;
+export type CorporateActionMovement = z.infer<
+  typeof corporateActionMovementSchema
+>;
+export type CorporateActionCashMovement = z.infer<
+  typeof corporateActionCashMovementSchema
+>;
+export type PrivateMarketPaymentMovement = z.infer<
+  typeof privateMarketPaymentMovementSchema
+>;
+export type PrivateMarketTradeMovement = z.infer<
+  typeof privateMarketTradeMovementSchema
+>;
 export type UnknownMovement = z.infer<typeof unknownMovementSchema>;
 export type Movement = z.infer<typeof movementSchema>;
 export type MovementKind = Movement["kind"];
 
 export type Issue =
-  | { code: "invalid-row"; line: number; message: string; raw: unknown }
+  | {
+      code: "invalid-row";
+      line: number;
+      reason: InvalidRowReason;
+      message: string;
+      raw: unknown;
+    }
   | { code: "unknown-type"; line: number; message: string; raw: unknown }
   | { code: "unknown-column"; line: number; message: string; raw: unknown }
   | { code: "missing-column"; line: number; message: string; raw: unknown }
-  | { code: "malformed-csv"; line: number; message: string; raw: unknown };
+  | { code: "malformed-csv"; line: number; message: string; raw: unknown }
+  | {
+      code: "duplicate-id";
+      line: number;
+      lines: number[];
+      message: string;
+      raw: unknown;
+    };

@@ -1,0 +1,2 @@
+# Fixtures are byte-for-byte test data: never convert their line endings.
+test/fixtures/*.csv -text

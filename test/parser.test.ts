@@ -30,8 +30,8 @@ function only<K extends MovementKind>(
 
 describe("parseTransactionsCsv", () => {
   it("reads every row of the fixture, header included", () => {
-    expect(result.records).toHaveLength(13);
-    expect(result.movements).toHaveLength(13);
+    expect(result.records).toHaveLength(28);
+    expect(result.movements).toHaveLength(28);
     expect(result.issues.filter((i) => i.code !== "unknown-type")).toEqual([]);
   });
 
@@ -50,6 +50,21 @@ describe("parseTransactionsCsv", () => {
       "dividend",
       "direct-debit",
       "unknown",
+      "transfer",
+      "transfer",
+      "top-up",
+      "buy",
+      "coupon",
+      "corporate-action",
+      "corporate-action-cash",
+      "private-market-payment",
+      "private-market-trade",
+      "corporate-action",
+      "corporate-action",
+      "corporate-action-cash",
+      "card",
+      "saveback",
+      "buy",
     ]);
   });
 
@@ -82,7 +97,7 @@ describe("parseTransactionsCsv", () => {
     expect(only("saveback").tax?.raw).toBe("-0.070000");
   });
 
-  it("reads transfer direction from the type, not from the sign", () => {
+  it("reads transfer direction from the sign, not from the type", () => {
     const inbound = only("transfer", 0);
     expect(inbound.direction).toBe("inbound");
     expect(inbound.instant).toBe(true);
@@ -92,6 +107,17 @@ describe("parseTransactionsCsv", () => {
     expect(outbound.direction).toBe("outbound");
     expect(outbound.counterpartyName).toBe("Example Recipient");
     expect(outbound.counterpartyIban).toBeNull();
+
+    const debit = only("transfer", 2);
+    expect(debit.raw.type).toBe("TRANSFER_INSTANT_INBOUND");
+    expect(debit.amount.isNegative).toBe(true);
+    expect(debit.direction).toBe("outbound");
+    expect(debit.instant).toBe(true);
+
+    const sepa = only("transfer", 3);
+    expect(sepa.raw.type).toBe("TRANSFER_INBOUND");
+    expect(sepa.direction).toBe("inbound");
+    expect(sepa.instant).toBe(false);
   });
 
   it("signs money out negative and money in positive", () => {
@@ -99,13 +125,14 @@ describe("parseTransactionsCsv", () => {
       if (
         movement.kind === "unknown" ||
         movement.kind === "dividend" ||
+        movement.kind === "card" ||
         !movement.amount
       )
         continue;
       const outbound =
         movement.kind === "buy" ||
-        movement.kind === "card" ||
         movement.kind === "direct-debit" ||
+        movement.kind === "private-market-payment" ||
         (movement.kind === "transfer" && movement.direction === "outbound");
       expect(movement.amount.isNegative).toBe(outbound);
     }
@@ -230,7 +257,10 @@ describe("strict cells, tolerant pipeline", () => {
 
   it("does not index-align records with movements", () => {
     const parsed = parseTransactionsCsv(
-      csvOf({ ...goodInterest, amount: "1,50" }, { ...goodInterest }),
+      csvOf(
+        { ...goodInterest, amount: "1,50", transaction_id: "bad-1" },
+        { ...goodInterest },
+      ),
     );
 
     expect(parsed.records).toHaveLength(2);
@@ -302,6 +332,7 @@ describe("unknown rows", () => {
             shares: decimal(row.shares),
             price: Money.parse(row.price, row.currency),
             amount: Money.parse(row.amount, row.currency),
+            accruedInterest: null,
           };
         }
         return classify(row);
@@ -319,7 +350,7 @@ describe("unknown rows", () => {
     expect(drifted.issues.map((i) => i.code)).toContain("unknown-column");
 
     const short = parseTransactionsCsv(
-      'datetime,category,type,amount\n"2026-04-01T00:00:00Z","CASH","INTEREST_PAYMENT","1.000000"\n',
+      'datetime,category,type,amount,currency\n"2026-04-01T00:00:00Z","CASH","INTEREST_PAYMENT","1.000000","EUR"\n',
     );
     expect(short.issues.map((i) => i.code)).toContain("missing-column");
     expect(short.movements.map((m) => m.kind)).toEqual(["interest"]);

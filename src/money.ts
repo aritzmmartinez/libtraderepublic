@@ -1,5 +1,23 @@
 import { Decimal } from "decimal.js";
 
+export type InvalidRowReason =
+  | "invalid-cells"
+  | "invalid-date"
+  | "invalid-number"
+  | "missing-currency"
+  | "unexpected"
+  | (string & {});
+
+export class CellError extends TypeError {
+  constructor(
+    readonly reason: InvalidRowReason,
+    message: string,
+  ) {
+    super(message);
+    this.name = "CellError";
+  }
+}
+
 export class Money {
   readonly value: Decimal;
 
@@ -13,7 +31,10 @@ export class Money {
   static parse(raw: string, currency: string): Money {
     const trimmed = raw.trim();
     if (trimmed === "" || !isFinite(Number(trimmed))) {
-      throw new TypeError(`Not a numeric amount: ${JSON.stringify(raw)}`);
+      throw new CellError(
+        "invalid-number",
+        `Not a numeric amount: ${JSON.stringify(raw)}`,
+      );
     }
     return new Money(trimmed, currency);
   }
@@ -42,7 +63,10 @@ export class Money {
 export function decimal(raw: string): Decimal {
   const trimmed = raw.trim();
   if (trimmed === "" || !isFinite(Number(trimmed))) {
-    throw new TypeError(`Not a numeric value: ${JSON.stringify(raw)}`);
+    throw new CellError(
+      "invalid-number",
+      `Not a numeric value: ${JSON.stringify(raw)}`,
+    );
   }
   return new Decimal(trimmed);
 }

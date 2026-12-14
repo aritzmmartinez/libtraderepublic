@@ -1,4 +1,5 @@
-export { Money, Decimal, decimal, maybeDecimal } from "./money.js";
+export { Money, Decimal, decimal, maybeDecimal, CellError } from "./money.js";
+export type { InvalidRowReason } from "./money.js";
 export {
   CSV_COLUMNS,
   rawRowSchema,
@@ -12,6 +13,7 @@ export {
   CLASSIFIED_TYPES,
 } from "./classifiers/index.js";
 export { parseTransactionsCsv } from "./parser.js";
+export { pairSavebacks } from "./pair.js";
 export type { ParseResult, ParseOptions } from "./parser.js";
 export {
   movementSchema,
@@ -23,6 +25,12 @@ export {
   transferMovementSchema,
   interestMovementSchema,
   savebackMovementSchema,
+  couponMovementSchema,
+  topUpMovementSchema,
+  corporateActionMovementSchema,
+  corporateActionCashMovementSchema,
+  privateMarketPaymentMovementSchema,
+  privateMarketTradeMovementSchema,
   unknownMovementSchema,
 } from "./types.js";
 export type {
@@ -36,6 +44,12 @@ export type {
   TransferMovement,
   InterestMovement,
   SavebackMovement,
+  CouponMovement,
+  TopUpMovement,
+  CorporateActionMovement,
+  CorporateActionCashMovement,
+  PrivateMarketPaymentMovement,
+  PrivateMarketTradeMovement,
   UnknownMovement,
   Issue,
 } from "./types.js";
