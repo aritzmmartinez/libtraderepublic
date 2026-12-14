@@ -1,174 +1,206 @@
 # Trade Republic transaction CSV — schema notes
 
 What this document is: the file format as observed, with each claim tagged by
-how it is known. **Verified** = seen in a real export. **Reported** = seen by
-another parser running against a larger real export (Quoin's production Trade
-Republic adapter, ~515 rows), but not re-checked here cell by cell.
-**Expected** = a reasonable guess, never assumed by the code.
+how it is known:
+
+- **Verified**: seen in a real export.
+- **Reported**: read by another parser running against a real export (Quoin's
+  Trade Republic adapter), but not seen in the exports checked here.
+- **Unverified**: expected, never seen. The library reads it with the rules of
+  the closest verified case, and the code never relies on more than that.
 
 Trade Republic launched this official export in April 2026 and it may still
-change. Nothing here is a specification — it is a field report.
+change. Nothing here is a specification — it is a field report. No row of a real
+export is reproduced here or in the test fixtures.
 
 ## File shape (verified)
 
 - Separator: comma. Fields wrapped in double quotes.
 - Decimal separator: `.` — the file is **not** localised by account language.
-- Dates: ISO 8601, UTC.
 - One header row, 23 columns.
 
 ## Columns (23, verified)
 
 | #  | Column               | Description                                       | Notes |
 |----|----------------------|---------------------------------------------------|-------|
-| 1  | `datetime`           | Timestamp, ISO 8601 UTC                           | Precision is inconsistent: microseconds on CASH rows, milliseconds on TRADING rows. Do not assume a fixed length. |
-| 2  | `date`               | `YYYY-MM-DD`                                      | Redundant with `datetime`, same day. |
-| 3  | `account_type`       | Only `DEFAULT` observed                           | Other values not confirmed. |
-| 4  | `category`           | `CASH` or `TRADING`                               | Top-level partition. `CORPORATE_ACTION` also observed (2 rows in the reference export), not modelled yet — falls through to `unknown`. |
-| 5  | `type`               | `ALL_CAPS_SNAKE_CASE` enum, English, not localised | See the type lists below. |
-| 6  | `asset_class`        | Empty on CASH; `FUND` observed on TRADING          | `STOCK`, `CRYPTO`, `SYNTHETIC` reported (a physical-gold ETC shows up as `SYNTHETIC`). |
-| 7  | `name`               | Merchant/counterparty (CASH) or instrument name (TRADING) | |
-| 8  | `symbol`             | ISIN, TRADING only                                 | Empty on CASH. |
-| 9  | `shares`             | Quantity, 10 decimals, TRADING only                | |
-| 10 | `price`              | Unit price, 10 decimals, TRADING only              | |
-| 11 | `amount`             | Signed net amount, in `currency`                   | **Precision is inconsistent: 6 decimals on CASH, 2 on TRADING. Parse as an arbitrary-precision string; never assume a decimal count.** |
-| 12 | `fee`                | Commission                                         | Empty across the whole sample except `SELL` (17 of 22 rows carry a value). |
-| 13 | `tax`                | Withholding, negative                              | Reported separately from `amount`, never folded in. Seen on `INTEREST_PAYMENT`, `BENEFITS_SAVEBACK`, `DIVIDEND` (31 of 34 rows), and also `TRADING\|BUY` (13 of 226 rows) — the field is common to every kind, so this changes no model. |
-| 14 | `currency`           | Settlement currency                                | `EUR` across the whole sample. |
-| 15 | `original_amount`    | Pre-FX amount                                      | On foreign-currency card transactions, and on dividends from non-EUR instruments. When present, columns 15–17 come filled together. |
-| 16 | `original_currency`  | Original currency                                  | e.g. `USD`. |
-| 17 | `fx_rate`            | Applied rate, 6 decimals                           | |
-| 18 | `description`        | Free-text, human readable                          | Contains order/reservation IDs. |
-| 19 | `transaction_id`     | UUIDv7 (time-sortable)                             | Good deduplication key. |
+| 1  | `datetime`           | Timestamp, ISO 8601 with offset                    | Always `Z` in the exports seen. The fraction has 6 digits, 3 digits, or none: never assume a length. See [Dates](#dates). |
+| 2  | `date`               | `YYYY-MM-DD`                                      | **Not always `datetime`'s UTC day.** See [Dates](#dates). |
+| 3  | `account_type`       | Only `DEFAULT` observed                           | |
+| 4  | `category`           | `CASH`, `TRADING` or `CORPORATE_ACTION`            | |
+| 5  | `type`               | `ALL_CAPS_SNAKE_CASE` enum, English, not localised | See [Combinations](#combinations). |
+| 6  | `asset_class`        | Instrument class, empty on plain cash rows         | Seen: `STOCK`, `FUND`, `CRYPTO`, `BOND`, `PRIVATE_FUND`, `SYNTHETIC`, and empty. `SYNTHETIC` is used for intermediate securities in a corporate action (and, reported, for a physical-gold ETC). |
+| 7  | `name`               | Merchant/counterparty (cash) or instrument name    | **On a bond, `name` is the maturity** (for example `Juni 2028`), not the issuer. |
+| 8  | `symbol`             | ISIN                                               | Filled whenever the row is about an instrument, cash rows included (dividend, coupon, saveback, maturity). |
+| 9  | `shares`             | Quantity, 10 decimals                              | On a bond, the nominal. |
+| 10 | `price`              | Unit price, 10 decimals                            | On a bond, the price per unit of nominal, as a fraction (`0.99` = 99 %). |
+| 11 | `amount`             | Signed amount, in `currency`                       | **6 decimals on CASH, 2 on TRADING.** Parse as a string. On trades it is shares × price; the fee is not in it. Empty on corporate-action rows and on a private-markets trade. |
+| 12 | `fee`                | Commission, negative                               | Apart from `amount`. |
+| 13 | `tax`                | Withholding                                        | Apart from `amount`, never folded in. Negative, except on a dividend correction. |
+| 14 | `currency`           | Settlement currency                                | `EUR` in the exports seen. **Empty on `CORPORATE_ACTION` rows**, which carry no money. |
+| 15 | `original_amount`    | Pre-FX amount                                      | On foreign-currency card payments and non-EUR dividends. Columns 15–17 come filled together. |
+| 16 | `original_currency`  | Original currency                                  | |
+| 17 | `fx_rate`            | Applied rate                                       | |
+| 18 | `description`        | Free text                                          | Holds order and reservation ids, and a bond's issuer. |
+| 19 | `transaction_id`     | UUIDv7                                             | Unique within one export. See [Repeated ids](#repeated-ids). |
 | 20 | `counterparty_name`  | Counterparty on transfers                          | |
-| 21 | `counterparty_iban`  | Counterparty IBAN                                  | Seen only on an inbound transfer in the sample — unconfirmed whether outbound rows carry it. |
-| 22 | `payment_reference`  | SEPA payment reference                             | Empty across the whole sample. |
-| 23 | `mcc_code`           | Merchant category code (ISO 18245)                 | Card transactions only. |
+| 21 | `counterparty_iban`  | Counterparty IBAN                                  | |
+| 22 | `payment_reference`  | SEPA payment reference                             | |
+| 23 | `mcc_code`           | Merchant category code (ISO 18245)                 | Card payments only; empty on a refund. |
+
+## Dates
+
+`datetime` must carry an offset: `Z` or `±hh:mm`, the same rule as Zod's
+`z.iso.datetime({ offset: true })`. A timestamp without one is read by
+`new Date` in the local zone of whatever machine runs the code, so the same
+file would give different instants on different machines. The library refuses
+it: the row gives no movement and an `invalid-row` issue. The fraction is
+truncated to milliseconds, which is all a `Date` holds; `raw.datetime` keeps the
+full text.
+
+`date` is not derived from `datetime` and can disagree with its UTC day:
+
+- on most rows it is the day in German local time, so an event shortly after
+  midnight there is a day ahead of `datetime`'s UTC day;
+- on corporate actions, and on some dividends, it is an earlier date (the value
+  or record date), which can be days before `datetime`.
+
+The library does not parse `date`; it stays as text in `raw.date`.
 
 ## Sign convention (verified)
 
-Money out is negative (buys, fees, card payments, outgoing transfers, direct
-debits). Money in is positive (interest, incoming transfers, saveback, sell
-proceeds). The side never has to be inferred from the description.
+Money out is negative, money in positive, straight from the file. The side is
+never inferred from `type` or from the description. Where the sign is not fixed:
 
-Two documented exceptions where the sign is not fixed:
+- `CARD_TRANSACTION` can be positive: a refund, with `name` and `mcc_code`
+  empty.
+- `DIVIDEND` can be negative: a correction, with `tax` positive (the
+  withholding given back).
+- `TRANSFER_INSTANT_INBOUND` can be negative: a debit (seen on instant mobile
+  payments). The library takes a transfer's `direction` from the sign.
+- `TRANSFER_DIRECT_DEBIT_INBOUND` is always negative despite its name — a
+  direct debit charges you. It is its own `direct-debit` kind, with no
+  `direction`.
 
-- `CARD_TRANSACTION` is usually negative but can be positive (3 of 167 rows in
-  the reference export) — a refund. Do not assume a card amount is money out.
-- `DIVIDEND` is usually positive but can be negative (4 of 34 rows) — all seen
-  are tiny non-EUR dividends where withholding plus FX rounding leaves the net
-  below zero. It is not a distinct event, just a valid field combination.
+## Combinations
 
-`TRANSFER_DIRECT_DEBIT_INBOUND` is always negative despite the `_INBOUND` in its
-name — a direct debit charges you. This is why the library models it as its own
-`direct-debit` kind rather than a `transfer` with a derived `direction`.
+`category|type|asset_class`, and what the library returns for each.
 
-## `type` values — verified in a real export
+| Combination | Status | `kind` |
+|-------------|--------|--------|
+| `TRADING\|BUY\|FUND`, `\|STOCK`, `\|CRYPTO` | Verified | `buy` |
+| `TRADING\|SELL\|FUND`, `\|STOCK`, `\|CRYPTO` | Verified | `sell` |
+| `TRADING\|BUY\|SYNTHETIC`, `TRADING\|SELL\|SYNTHETIC` | Reported | `buy`, `sell` |
+| `TRADING\|BUY\|BOND` | Verified | `buy`, see [Bonds](#bonds) |
+| `TRADING\|SELL\|BOND` (sale before maturity) | Unverified | `sell`, same rules as the buy |
+| `TRADING\|BUY\|PRIVATE_FUND` | Verified | `private-market-trade`, see [Private markets](#private-markets) |
+| `TRADING\|SELL\|PRIVATE_FUND` (sale or redemption) | Unverified | `private-market-trade` |
+| `CASH\|CARD_TRANSACTION\|`, `CASH\|CARD_TRANSACTION_INTERNATIONAL\|` | Verified | `card` |
+| `CASH\|TRANSFER_INSTANT_INBOUND\|`, `CASH\|TRANSFER_INSTANT_OUTBOUND\|` | Verified | `transfer`, `instant: true` |
+| `CASH\|TRANSFER_INBOUND\|` | Verified | `transfer`, `instant: false` |
+| `CASH\|TRANSFER_DIRECT_DEBIT_INBOUND\|` | Verified | `direct-debit` |
+| `CASH\|CUSTOMER_INPAYMENT\|` | Verified | `top-up` |
+| `CASH\|INTEREST_PAYMENT\|` | Verified | `interest` |
+| `CASH\|INTEREST_PAYMENT\|BOND` | Verified | `coupon` |
+| `CASH\|INTEREST_PAYMENT\|BOND` with withholding | Unverified | `coupon`, withholding in `tax` |
+| `CASH\|DIVIDEND\|STOCK` | Verified | `dividend` |
+| `CASH\|DIVIDEND\|FUND` (a distributing ETF) | Unverified | `dividend` |
+| `CASH\|BENEFITS_SAVEBACK\|`, `CASH\|BENEFITS_SAVEBACK\|FUND` | Verified | `saveback`; `isin` is `null` when `symbol` is empty (as on the "Fixed income bonus") |
+| `CASH\|PRIVATE_MARKET_BUY\|PRIVATE_FUND` | Verified | `private-market-payment` |
+| `CORPORATE_ACTION\|FINAL_MATURITY\|BOND` | Verified | `corporate-action` |
+| `CASH\|FINAL_MATURITY\|BOND` | Verified | `corporate-action-cash` |
+| `CORPORATE_ACTION\|INTERMEDIATE_SECURITIES_DISTRIBUTION\|SYNTHETIC` | Verified | `corporate-action` |
+| `CORPORATE_ACTION\|LIQUIDATION_DIVIDEND\|SYNTHETIC` | Verified | `corporate-action` |
+| `CASH\|LIQUIDATION_PROCEEDS\|SYNTHETIC` | Verified | `corporate-action-cash` |
+| anything else | — | `unknown`, with an `unknown-type` issue |
 
-`BUY`, `SELL`, `CARD_TRANSACTION`, `CARD_TRANSACTION_INTERNATIONAL`,
-`TRANSFER_INSTANT_INBOUND`, `TRANSFER_INSTANT_OUTBOUND`,
-`TRANSFER_DIRECT_DEBIT_INBOUND`, `INTEREST_PAYMENT`, `DIVIDEND`,
-`BENEFITS_SAVEBACK`
+`CASH|INTEREST_PAYMENT` is one type for two things: account interest and a bond
+coupon. Only `asset_class` and `symbol` tell them apart; a row with
+`asset_class` `BOND` or with an ISIN is a `coupon`.
 
-These are the ten this library classifies today. `SELL`, `DIVIDEND` and
-`TRANSFER_DIRECT_DEBIT_INBOUND` were promoted in 0.2.0 after verification
-against a one-year real export (562 rows) — see the shape tables below.
+A `TRADING` row on any other asset class is read as `buy` or `sell` by its
+type; the instrument class is in `assetClass` for the consumer to decide.
 
-### `SELL` (verified, 22 rows)
+## Corporate actions
 
-Same columns as `BUY` (`symbol`, `name`, `asset_class`, `shares`, `price` all
-filled), with the file's own signs, not inferred:
+A corporate action comes as rows of two shapes, both kept as the file writes
+them and linked by ISIN:
 
-| Column | In `SELL` | vs `BUY` |
-|--------|-----------|----------|
-| `shares` | always negative | positive |
-| `amount` | always positive | negative |
-| `fee` | optional, 17 of 22 rows carry a value | empty in the sample |
-| `tax` | empty in all 22 rows | — |
-| `datetime` | 3-digit fraction in 100% of rows | some `BUY` rows have no fraction |
+- **Securities** (`category` `CORPORATE_ACTION`): `symbol`, `name` and a signed
+  `shares` — positive when securities come in, negative when they go out.
+  `amount`, `fee`, `tax` and `currency` are empty. Kind `corporate-action`, with
+  Trade Republic's subtype in `action`.
+- **Money** (`category` `CASH`, `type` named after the action): `symbol`, `name`
+  and a positive `amount`. Kind `corporate-action-cash`, with the type in
+  `action`.
 
-### `DIVIDEND` (verified, 34 rows)
+Seen so far:
 
-| Column | In `DIVIDEND` |
-|--------|---------------|
-| `shares` | always filled, always positive |
-| `price` | always empty |
-| `tax` | optional, 31 of 34 rows — withholding when it applies |
-| `amount` | **no fixed sign** — 4 of 34 rows negative (see Sign convention) |
-| `original_amount` / `original_currency` / `fx_rate` | filled together iff the instrument trades in a non-EUR currency; absent for EUR-native instruments. Same "FX only if it applies" rule as `card`. |
+- **Bond maturity**: `CORPORATE_ACTION|FINAL_MATURITY` takes out the whole
+  nominal; `CASH|FINAL_MATURITY` pays it back (at par in the case seen). Same
+  ISIN and `date`, different `datetime`.
+- **Liquidation through intermediate securities**:
+  `INTERMEDIATE_SECURITIES_DISTRIBUTION` brings in units of a `SYNTHETIC`
+  instrument, `LIQUIDATION_DIVIDEND` takes them out, and
+  `CASH|LIQUIDATION_PROCEEDS` pays the money. All three share the synthetic
+  ISIN; the original holding is not named in them.
 
-### `TRANSFER_DIRECT_DEBIT_INBOUND` (verified, 12 rows)
+A subtype not listed stays `unknown` until it is seen and checked.
 
-| Column | In `TRANSFER_DIRECT_DEBIT_INBOUND` |
-|--------|-----------------------------------|
-| `amount` | always negative — a direct debit charges you |
-| `name`, `asset_class`, `symbol`, `shares`, `price` | always empty |
-| `counterparty_name`, `counterparty_iban` | empty in the sample — unlike `transfer`, which fills them for instant transfers. The creditor appears only inside `description` as free text. |
+## Bonds
 
-Modelled as its own `direct-debit` kind, not a `transfer`: forcing it into
-`transfer` would derive `direction: "inbound"` on a row where money leaves.
-There is no `direction` field — it is always money out.
+- `shares` is the nominal, `price` a fraction of it (`0.99` = 99 %).
+- `amount` is not shares × price: it also includes the interest accrued since
+  the last coupon, which has no column. The fee is apart, in `fee`. The library
+  therefore never checks shares × price against amount on a bond.
+- `accruedInterest` on `buy` and `sell` is derived: |amount| minus shares ×
+  price rounded to cents, with the sign of `amount`. As amount is rounded to
+  cents, it can be one cent off. `null` on any other asset class.
+- `name` is the maturity, as text in the account's language (`Juni 2028`), not
+  the issuer. The issuer is only in `description`, free text, and the library
+  does not try to extract it.
+- The coupon is `CASH|INTEREST_PAYMENT|BOND`, with the ISIN, and `shares` and
+  `price` empty.
 
-## `type` values — reported by another parser, not verified here
+## Private markets
 
-Handled by Quoin's Trade Republic adapter against a ~515-row real export, so
-it very likely exists, but its column layout has not been checked cell by cell
-for this library:
+A private-markets purchase is two rows, weeks apart:
 
-`CUSTOMER_INPAYMENT`
+1. `CASH|PRIVATE_MARKET_BUY|PRIVATE_FUND` — the prepayment: negative `amount`,
+   negative `fee`, and the ISIN. The money moves here.
+2. `TRADING|BUY|PRIVATE_FUND` — the units allotted: `shares` and `price`, with
+   `amount` and `fee` **empty**. No money moves here, so `private-market-trade`
+   has `amount: null` and counting it cannot count the money twice.
 
-It was not observed at all in the one-year, 562-row export verified for 0.2.0 —
-it may be specific to another account type or an older export. It classifies as
-`unknown` here — with the whole row attached — rather than being mapped on a
-guess. Promoting it is a small change: add the `category|type` case in
-`src/classifiers/index.ts` and a fixture row, once someone can confirm the
-row's shape.
+The order id in the prepayment's `description` is not the trade's
+`transaction_id`. To link them: same ISIN, the trade after the prepayment, and
+shares × price equal to |amount| of the prepayment, **without** the fee. The
+amount is rounded to cents, so compare with a tolerance of half a cent. The
+library does not pair them itself.
 
-(`TRANSFER_INBOUND` was also on this list; it did appear in the 0.2.0 export,
-twice — see the next section.)
+## Repeated ids
 
-## `type` values — seen in the real export but not modelled yet
+`transaction_id` is unique within one export, but two exports whose periods
+overlap can be joined and parsed together.
 
-Present in the one-year export but at a volume too low to commit to a shape with
-the same discipline the project applied to the single-row types it did model.
-They stay `unknown` via the general fallback:
+- Rows with the same id and identical cells are read once, with no issue.
+- Rows with the same id and any cell different give no movement at all, and one
+  `duplicate-id` issue on the first line, whose `lines` names every copy.
 
-| `category\|type` | rows |
-|------------------|------|
-| `CASH\|TRANSFER_INBOUND` | 2 |
-| `CORPORATE_ACTION\|PRIVATE_MARKET_BUY` | 1 |
-| `CORPORATE_ACTION\|LIQUIDATION_PROCEEDS` | 1 |
-| `CORPORATE_ACTION\|LIQUIDATION_DIVIDEND` | 1 |
-| `CORPORATE_ACTION\|INTERMEDIATE_SECURITIES_DISTRIBUTION` | 1 |
-
-`CORPORATE_ACTION` is not modelled as a category of its own yet; both its rows
-fall through the general `unknown` fallback. Revisit when more real volume
-appears, with the same process: check filled/empty columns, check the sign
-convention, and only then promote.
-
-## `type` values — expected, unobserved anywhere
-
-An explicit tax-withholding type, a standard (non-instant) SEPA deposit and
-withdrawal, and something like `SAVINGS_PLAN_EXECUTION`.
+A row with an empty id is never treated as a repeat.
 
 ## Known limitation: savings plans are indistinguishable
 
-In the sample, a recurring savings-plan purchase is written as an ordinary
-`type=BUY`. The only signal that it was a DCA execution rather than a manual
-order is the free text in `description`. There is no structured field for it, so
-this library does not classify it — inferring it from prose would be a guess
-dressed up as data.
+A recurring savings-plan purchase is written as an ordinary `type=BUY`. The only
+signal is the free text in `description`. There is no structured field for it,
+so this library does not classify it.
 
 ## Why there is no dialect layer
 
 `type` is a machine identifier in fixed English. It does not change with the
-account's language setting, so there is no header-language detection and no
-localised-label normalisation to do — the entire "unknown" surface is a `type`
-this version has not been taught yet, which is exactly what the `unknown`
-movement kind is for.
+account's language setting (`name` on a bond does), so there is no
+header-language detection and no localised-label normalisation to do.
 
 ## Format version
 
-Schema first verified against a real export downloaded in April 2026, then
-re-checked for 0.2.0 against a one-year export of 562 rows. Trade Republic's
-official CSV export launched April 2026 and may still evolve; this document
-reflects the format as of that date.
+Verified against real exports downloaded between April and December 2026. The
+format may still evolve; header drift is an `issue`, not an exception.

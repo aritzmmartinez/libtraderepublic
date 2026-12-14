@@ -23,6 +23,8 @@
   <a href="#extensibility">Extensibility</a>
   ·
   <a href="SCHEMA.md">Schema notes</a>
+  ·
+  <a href="CHANGELOG.md#migrating-from-02">Migrating from 0.2</a>
 </p>
 
 ---
@@ -44,7 +46,8 @@ CSV by hand from the app, you hand it the text.
 - **Typed model.** A discriminated union on `kind`, so an added movement type
   breaks every incomplete `switch` at compile time.
 - **Lenient parsing.** A row with a `type` this version does not know becomes an
-  `unknown` movement with the whole row attached. Nothing is ever dropped.
+  `unknown` movement with the whole row attached. Nothing is dropped silently:
+  a row that gives no movement is always named in `issues`.
 - **Header drift is data, not a crash.** A new or missing column is reported in
   `issues`; the other 22 still parse.
 - **Extensible.** Teach the parser a new type by composing over the built-in
@@ -68,7 +71,7 @@ ESM only. There is no CommonJS build; use `import`, not `require`.
 | Import                  | Contents                                             | Requires |
 |-------------------------|------------------------------------------------------|----------|
 | `libtraderepublic`      | Parser, schema, classifiers, `Money`, all types       | Nothing — isomorphic |
-| `libtraderepublic/node` | The above, plus `parseTransactionsFile`               | Node ≥ 20 (`node:fs/promises`) |
+| `libtraderepublic/node` | The above, plus `parseTransactionsFile`               | Node ≥ 22 (`node:fs/promises`) |
 
 ### Entry points
 
@@ -110,7 +113,17 @@ for (const movement of movements) {
       break;
     case "interest":
     case "saveback":
+    case "top-up":
       console.log(movement.amount.raw, "tax:", movement.tax?.raw ?? "none");
+      break;
+    case "coupon":
+    case "private-market-payment":
+    case "corporate-action-cash":
+      console.log(movement.isin, movement.amount.raw);
+      break;
+    case "corporate-action":
+    case "private-market-trade":
+      console.log(movement.isin, movement.shares.toFixed());
       break;
     case "unknown":
       // Never dropped. `movement.raw` is the whole row.
@@ -149,7 +162,7 @@ interface ParseResult {
 
 | Field       | Contents |
 |-------------|----------|
-| `records`   | Every row that validated as 23 string cells, in file order, untouched apart from trimming. |
+| `records`   | Every row that validated as 23 string cells, in file order, untouched apart from trimming. A row with the wrong number of fields is not one of them. |
 | `movements` | One typed movement per record, in the same order. Unrecognised rows are `kind: "unknown"`, not gaps. A record whose cells could not be read has no movement, so `movements` can be shorter than `records` — do not index one by the other. |
 | `issues`    | Everything worth telling you about. Never fatal on its own. |
 
@@ -157,51 +170,71 @@ Parsing is lenient on purpose. `parseTransactionsCsv` does not throw on a row it
 cannot make sense of, because a broker export is a historical record: losing one
 line silently is worse than reporting it and carrying on. The only thing that
 can remove a row from `movements` is a cell that cannot be read at all (a
-non-numeric amount on a recognised type, an unparseable timestamp) — and that
-row is still in `records` and in `issues`, with its original cells.
+non-numeric amount on a recognised type, an unparseable timestamp), a row with
+the wrong number of fields, or a conflicting repeated id — and that row is
+always in `issues`.
 
 **Strict pieces, tolerant pipeline.** The primitives *do* throw:
 `Money.parse("1,5", "EUR")` is a `TypeError`, and so is a `datetime` that is not
-ISO 8601. That is deliberate — a bad amount must never turn into a silent zero.
+ISO 8601 with a `Z` or `±hh:mm` offset. That is deliberate — a bad amount must never turn into a silent zero.
 `parseTransactionsCsv` catches those throws per row and records them as
-`invalid-row`, so strictness at the cell level never costs you the other 514
+`invalid-row`, so strictness at the cell level never costs you the other
 rows. `classify` called directly is the strict layer, and will throw; the parser
 is the tolerant one.
 
 | `Issue.code`     | Means |
 |------------------|-------|
 | `unknown-type`   | A `category\|type` pair this version does not classify. The movement is in `movements` as `unknown`. |
-| `invalid-row`    | The row could not be read as 23 cells, or a recognised type had an unusable cell. |
+| `invalid-row`    | A recognised type had an unusable cell. `reason` says which rule it broke (see below). |
+| `duplicate-id`   | Two or more rows share a `transaction_id` but differ. None of them gives a movement; `lines` names every one. Identical repeats are read once, with no issue. |
 | `unknown-column` | The header carries a column this version does not know — the export format may have moved. |
 | `missing-column` | A column this version expects is absent from the header. |
-| `malformed-csv`  | The CSV reader could not parse the line at all. |
+| `malformed-csv`  | The CSV reader could not parse the line, or the line has the wrong number of fields. Its cells would be shifted into the wrong columns, so it gives no movement and is not in `records`. |
+
+`invalid-row` carries a `reason`:
+
+| `reason`           | Means |
+|--------------------|-------|
+| `invalid-date`     | `datetime` is not ISO 8601 with a `Z` or `±hh:mm` offset. |
+| `invalid-number`   | An amount or quantity is not a number (`1,50`, or empty where one is required). |
+| `missing-currency` | The row has an amount, fee or tax but no `currency`. |
+| `invalid-cells`    | The row's cells are not plain text, so it cannot be read at all. |
+| `unexpected`       | Anything else a classifier threw, including a custom one. |
+
+**The list can grow in a minor version.** Keep a `default` branch when you
+switch on `reason`; its type is written so that an exhaustive switch does not
+compile. A custom classifier can set a reason of its own by throwing a
+`CellError` (a `TypeError` with a `reason`), as `Money.parse` and `decimal` do.
 
 ## Supported types
 
-`category` + `type` is the discriminator. Ten pairs are classified today:
+`category` + `type` is the discriminator, and for a few types `asset_class` too.
+Status: **verified** = seen in a real export; **reported** = read by another
+parser, not seen here; **unverified** = expected, never seen. See
+[SCHEMA.md](./SCHEMA.md) for each combination.
 
-| `category\|type`                       | `Movement["kind"]` | Status |
-|----------------------------------------|--------------------|--------|
-| `TRADING\|BUY`                          | `buy`              | Verified |
-| `TRADING\|SELL`                         | `sell`            | Verified |
-| `CASH\|CARD_TRANSACTION`                | `card`             | Verified |
-| `CASH\|CARD_TRANSACTION_INTERNATIONAL`  | `card`             | Verified |
-| `CASH\|TRANSFER_INSTANT_INBOUND`        | `transfer`         | Verified |
-| `CASH\|TRANSFER_INSTANT_OUTBOUND`       | `transfer`         | Verified |
-| `CASH\|TRANSFER_DIRECT_DEBIT_INBOUND`   | `direct-debit`    | Verified |
-| `CASH\|INTEREST_PAYMENT`                | `interest`         | Verified |
-| `CASH\|DIVIDEND`                        | `dividend`        | Verified |
-| `CASH\|BENEFITS_SAVEBACK`               | `saveback`         | Verified |
-| anything else                           | `unknown`          | — |
+| `category\|type` (`asset_class`)                     | `kind`                   | Status |
+|------------------------------------------------------|--------------------------|--------|
+| `TRADING\|BUY`, `TRADING\|SELL`                       | `buy`, `sell`            | Verified (bond sale unverified) |
+| `TRADING\|BUY` (`PRIVATE_FUND`)                       | `private-market-trade`   | Verified (sale unverified) |
+| `CASH\|CARD_TRANSACTION`, `…_INTERNATIONAL`           | `card`                   | Verified |
+| `CASH\|TRANSFER_INSTANT_INBOUND`, `…_OUTBOUND`        | `transfer`               | Verified |
+| `CASH\|TRANSFER_INBOUND`                              | `transfer`               | Verified |
+| `CASH\|TRANSFER_DIRECT_DEBIT_INBOUND`                 | `direct-debit`           | Verified |
+| `CASH\|CUSTOMER_INPAYMENT`                            | `top-up`                 | Verified |
+| `CASH\|INTEREST_PAYMENT`                              | `interest`               | Verified |
+| `CASH\|INTEREST_PAYMENT` (`BOND`, or with an ISIN)    | `coupon`                 | Verified |
+| `CASH\|DIVIDEND`                                      | `dividend`               | Verified |
+| `CASH\|BENEFITS_SAVEBACK`                             | `saveback`               | Verified |
+| `CASH\|PRIVATE_MARKET_BUY`                            | `private-market-payment` | Verified |
+| `CORPORATE_ACTION\|FINAL_MATURITY`, `…\|INTERMEDIATE_SECURITIES_DISTRIBUTION`, `…\|LIQUIDATION_DIVIDEND` | `corporate-action` | Verified |
+| `CASH\|FINAL_MATURITY`, `CASH\|LIQUIDATION_PROCEEDS`  | `corporate-action-cash`  | Verified |
+| anything else                                         | `unknown`                | — |
 
-`CUSTOMER_INPAYMENT` and the non-instant SEPA transfer types are *reported* by
-another parser running against a larger real export, but their column layout has
-not been checked cell by cell here, so they classify as `unknown` rather than
-being mapped on a guess. `CORPORATE_ACTION` rows and `TRANSFER_INBOUND` are seen
-in a real export but at too low a volume to model yet — same treatment.
-Promoting one is a two-line change plus a fixture row — see
-[SCHEMA.md](./SCHEMA.md), or use a [custom classifier](#a-custom-classifier)
-today without waiting for a release.
+A new `CORPORATE_ACTION` subtype stays `unknown` on purpose, so it surfaces in
+`issues` before anyone books it. Promoting one is a one-line change plus a
+fixture row, or use a [custom classifier](#a-custom-classifier) today without
+waiting for a release.
 
 ### Why there is no dialect layer
 
@@ -222,14 +255,20 @@ been taught yet — which is exactly what the `unknown` kind is for.
 
 One movement per CSV row, discriminated on `kind`:
 
-- `buy` — instrument purchase, with `isin`, `name`, `assetClass`, `shares`, `price`
+- `buy` — instrument purchase, with `isin`, `name`, `assetClass`, `shares`, `price`, `accruedInterest` (bonds only, see [Bonds](#bonds))
 - `sell` — instrument sale, same shape as `buy`; `shares` is negative and `amount` positive, straight from the file
 - `card` — card payment, with `merchant`, `international`, `originalAmount`, `fxRate`, `mccCode`
 - `dividend` — cash distribution, with `isin`, `name`, `assetClass`, `shares`; `originalAmount`/`fxRate` only for non-EUR instruments; withholding in `tax`; `amount` can be negative
-- `transfer` — instant SEPA movement, with `direction`, `instant`, `counterpartyName`, `counterpartyIban`, `paymentReference`
+- `transfer` — SEPA movement, with `direction` (from the sign of `amount`, never from the type), `instant`, `counterpartyName`, `counterpartyIban`, `paymentReference`
 - `direct-debit` — SEPA direct debit; always money out, so no `direction`. Creditor is only in `description`
-- `interest` — interest payment, with withholding in `tax`
-- `saveback` — Trade Republic's card-spending rebate, with withholding in `tax`
+- `interest` — interest on the account balance only; a bond coupon is `coupon`
+- `saveback` — Trade Republic's card-spending rebate, with `isin` (`null` when the row has none) and withholding in `tax`
+- `top-up` — money loaded into the account by card; `amount` and `fee` exactly as the file writes them
+- `coupon` — a bond coupon, with `isin`, `name`, `assetClass`; withholding in `tax` when there is any
+- `corporate-action` — securities in or out by ISIN, with `action` (Trade Republic's subtype, e.g. `FINAL_MATURITY`), signed `shares`, and `amount` usually `null`
+- `corporate-action-cash` — the money that goes with a corporate action, with `isin` and the same `action`
+- `private-market-payment` — the prepayment of a private-markets order, with `isin`, `amount` and `fee`
+- `private-market-trade` — the units allotted later, with `side`, `isin`, `shares`, `price`, and `amount` `null`: the money already moved in the payment
 - `unknown` — anything else, with `category`, `type`, and the whole row in `raw`
 
 Every movement carries `id` (the export's UUIDv7 `transaction_id`, a good
@@ -248,6 +287,12 @@ function label(movement: Movement): string {
     case "direct-debit": return "Direct debit";
     case "interest":     return "Interest";
     case "saveback":     return "Saveback";
+    case "top-up":       return "Card top-up";
+    case "coupon":       return `Coupon from ${movement.isin}`;
+    case "corporate-action":      return `${movement.action}: ${movement.shares.toFixed()} × ${movement.isin}`;
+    case "corporate-action-cash": return `${movement.action}: cash for ${movement.isin}`;
+    case "private-market-payment": return `Private markets payment for ${movement.isin}`;
+    case "private-market-trade":   return `Private markets ${movement.side} of ${movement.isin}`;
     case "unknown":      return `Unclassified ${movement.type}`;
     // Add a kind and TypeScript points at this function.
   }
@@ -257,9 +302,68 @@ function label(movement: Movement): string {
 Amounts keep the file's sign: money out is negative (buys, card payments,
 outgoing transfers, direct debits), money in is positive (interest, saveback,
 incoming transfers, sell proceeds). The side never has to be inferred from the
-description. Two kinds carry no fixed sign — a `card` refund is positive, and a
-small non-EUR `dividend` can net negative after withholding and FX rounding —
-so branch on `amount.isNegative`, not on `kind`, when you need the direction.
+description. Some kinds carry no fixed sign — a `card` refund is positive, a
+`dividend` correction is negative (with its withholding positive), and a
+`TRANSFER_INSTANT_INBOUND` can be a debit — so branch on `amount.isNegative`,
+not on `kind` or `type`, when you need the direction.
+
+### Bonds
+
+A bond trade is a `buy` or `sell` with `assetClass: "BOND"`, but two columns
+mean something else:
+
+- `shares` is the **nominal** bought, in the bond's currency.
+- `price` is the price **per unit of nominal**, as a fraction: `0.99` is 99 %.
+- `amount` is nominal × price **plus the interest accrued** since the last
+  coupon, which has no column of its own. The fee is apart, in `fee`.
+- `name` is the maturity (for example `Juni 2028`), not the issuer. The issuer
+  is only in `description`, as free text; the library does not extract it.
+
+`accruedInterest` is that difference, derived: |amount| minus nominal × price
+rounded to cents, with the sign of `amount`. Because amount is itself rounded to
+cents, it can be one cent off. It is `null` on every other asset class.
+
+```ts
+for (const m of movements) {
+  if (m.kind === "buy" && m.assetClass === "BOND") {
+    const clean = m.shares.times(m.price.value).toDecimalPlaces(2);
+    console.log(`nominal ${m.shares.toFixed()} at ${m.price.value.times(100).toFixed()} %`);
+    console.log(`clean ${clean.toFixed(2)}, accrued ${m.accruedInterest?.raw}`);
+  }
+  if (m.kind === "coupon") console.log("coupon", m.isin, m.amount.raw, m.tax?.raw);
+  if (m.kind === "corporate-action" && m.action === "FINAL_MATURITY") {
+    console.log("matured", m.isin, m.shares.toFixed()); // nominal out
+  }
+  if (m.kind === "corporate-action-cash" && m.action === "FINAL_MATURITY") {
+    console.log("repaid", m.isin, m.amount.raw); // money in
+  }
+}
+```
+
+A maturity is two rows: the securities out (`corporate-action`, no money and no
+currency) and the money in (`corporate-action-cash`). They share the ISIN and
+`date`, not `datetime`.
+
+### Pairing savebacks
+
+A saveback is paid out as cash and then invested in a separate `buy`.
+`pairSavebacks` finds which buy each saveback paid for, with the same rule as
+Quoin: a buy 0 to 7 days later, of the saveback's ISIN when it has one, for the
+saveback's amount minus its withholding, and only pairs unique on both sides. It
+is a pure function over the movements; `parseTransactionsCsv` does not call it.
+
+```ts
+import { pairSavebacks, parseTransactionsCsv } from "libtraderepublic";
+
+const { movements } = parseTransactionsCsv(csvText);
+const pairs = pairSavebacks(movements); // Map<savebackId, buyId>
+
+for (const m of movements) {
+  if (m.kind === "saveback" && !pairs.has(m.id)) {
+    console.log("saveback not reinvested (yet):", m.id);
+  }
+}
+```
 
 ### Transactions
 
@@ -340,6 +444,7 @@ function classifyWithLiquidation(row: RawRow): Movement {
       shares: decimal(row.shares),
       price: Money.parse(row.price, row.currency),
       amount: Money.parse(row.amount, row.currency),
+      accruedInterest: null,
     };
   }
   return classify(row);
@@ -378,10 +483,21 @@ Zod is the single source of truth here — every TypeScript type in this library
 
 ## Notes & caveats
 
-- **Timestamps.** `datetime` is UTC, with microseconds on cash rows and
-  milliseconds on trading rows. `Date` only specifies three fractional digits, so
-  the fraction is truncated before parsing; the full original string stays in
+- **Timestamps.** `datetime` must carry an offset, `Z` or `±hh:mm`: without one,
+  `new Date` reads it in the machine's local zone and the same file gives
+  different instants on different machines, so such a row is an `invalid-row`.
+  The fraction comes with 6, 3 or no digits; `Date` keeps three, so it is
+  truncated to milliseconds, and the full original string stays in
   `raw.datetime`.
+- **`date` is not `datetime`'s UTC day.** It can be the day in German local
+  time, and on corporate actions and some dividends it is an earlier date (the
+  value date), days before `datetime`. It is left as
+  text in `raw.date`; use `datetime` for the instant.
+- **Repeated rows.** Two exports whose periods overlap can be joined and parsed
+  as one: a row repeated byte for byte (same `transaction_id`, same cells) is
+  read once, silently. A `transaction_id` repeated with different cells gives
+  no movement at all and a `duplicate-id` issue, since there is no telling which
+  copy is right.
 - **Savings plans are indistinguishable.** A recurring savings-plan purchase is
   written as an ordinary `type=BUY`. The only signal is prose in `description`.
   This library does not infer it — a guess dressed up as a field is worse than an
@@ -405,7 +521,8 @@ pnpm run verify   # lint + typecheck + build + test
 
 The test fixture at `test/fixtures/transactions.csv` is entirely **synthetic**:
 invented ISINs, invented amounts, invented counterparties, at least one row per
-verified type plus one deliberately unrecognised `CORPORATE_ACTION` row. No real
+verified type plus one deliberately unrecognised `CORPORATE_ACTION` row. Every
+test runs twice, with `TZ=UTC` and with `TZ=Europe/Madrid`. No real
 export, and no real portfolio data, is in this repository or ever should be. It
 pins the inconsistent-precision case (6 decimals on cash, 2 on trading) as an
 invariant, and pins the verified odd cases too — a negative `dividend`, a
